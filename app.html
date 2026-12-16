@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>StickerForge</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root { --bg:#14151a; --card:#1e2028; --line:#2e313c; --fg:#e8e9ee; --mut:#8a8f9e; --acc:#7c9cff; --ok:#4ccf8a; --bad:#ff6b6b; }
+  * { box-sizing:border-box } body { margin:0; background:var(--bg); color:var(--fg); font:14px system-ui,sans-serif }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); padding:10px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+  h1 { font-size:16px; margin:0 12px 0 0 } button, select, input { font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--line); border-radius:6px; padding:6px 12px }
+  button { cursor:pointer } button:hover { border-color:var(--acc) } button.on { background:var(--acc); color:#10131f; border-color:var(--acc) } button.go { background:var(--ok); color:#06210f; border-color:var(--ok); font-weight:600 }
+  button:disabled { opacity:.4; cursor:default } .sp { flex:1 } .mut { color:var(--mut) }
+  #job { padding:8px 16px; background:#1a2036; border-bottom:1px solid var(--line); display:none } #job .bar { height:6px; background:var(--line); border-radius:3px; margin:6px 0 }
+  #job .bar i { display:block; height:100%; background:var(--acc); border-radius:3px; width:0 } #job pre { margin:0; color:var(--mut); font-size:11px; white-space:pre-wrap }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:10px; padding:16px }
+  .card { background:var(--card); border:2px solid transparent; border-radius:8px; overflow:hidden; position:relative; cursor:pointer }
+  .card.sel { border-color:var(--acc) } .card img { width:100%; aspect-ratio:1; object-fit:cover; display:block }
+  .card .cap { padding:4px 8px; font-size:11px; color:var(--mut); display:flex; justify-content:space-between }
+  .badge { position:absolute; top:6px; left:6px; background:var(--ok); color:#06210f; font-size:11px; padding:2px 6px; border-radius:4px; font-weight:600 }
+  .badge.warn { background:#f0b429 } .tick { position:absolute; top:6px; right:6px; width:22px; height:22px; border-radius:50%; background:var(--acc); color:#10131f; display:none; align-items:center; justify-content:center; font-weight:700 }
+  .card.sel .tick { display:flex }
+  .stk { cursor:default } .stk img { background:conic-gradient(#2a2d38 25%,#23252e 0 50%,#2a2d38 0 75%,#23252e 0) 0 0/20px 20px; object-fit:contain; padding:8px }
+  .stk.kept { border-color:var(--ok) } .acts { display:flex; gap:6px; padding:6px 8px 8px } .acts button { flex:1; padding:4px 0; font-size:12px }
+  .acts .del:hover { border-color:var(--bad); color:var(--bad) } .hide { display:none } #full { position:fixed; inset:0; background:#000d; display:none; align-items:center; justify-content:center; z-index:9 } #full img { max-width:90vw; max-height:90vh }
+</style></head><body>
+<header>
+  <h1>🏷️ StickerForge</h1>
+  <button id="tPick" class="on">Pick photos</button><button id="tRev">Review stickers <span id="nRev" class="mut"></span></button>
+  <span id="shown" class="mut"></span><span class="sp"></span>
+  <span id="pickTools">
+    <select id="person" class="hide"></select> <select id="year"></select> <select id="sort"><option value="date">Newest first</option><option value="score" class="sc">Best photos first</option></select>
+    <label class="mut"><input type="checkbox" id="fav"> favorites</label> <input id="q" placeholder="filename…" size="10">
+    <button id="selAll">Select all new</button> <button id="selNone">Clear</button>
+    <button id="run" class="go" disabled>Make stickers (0)</button>
+  </span>
+  <span id="revTools" class="hide"><select id="filt"><option value="all">All</option><option value="new">Undecided</option><option value="keep">Kept</option></select></span>
+</header>
+<div id="job"><div id="jt"></div><div class="bar"><i id="jb"></i></div><pre id="jl"></pre></div>
+
+<div id="pick"><div class="grid" id="pg"></div><div style="text-align:center;padding:0 0 24px"><button id="more" class="hide">Load more</button></div></div>
+<div id="rev" class="hide"><div class="grid" id="rg"></div><p id="rempty" class="mut hide" style="padding:16px">No stickers yet. Pick photos and press “Make stickers”.</p></div>
+<div id="full"><img></div>
+
+<script>
+const $ = s => document.querySelector(s), sel = new Set(); let offset = 0, total = 0, wasRunning = false;
+const api = (p, body) => fetch('/api/' + p, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {}).then(r => r.json());
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function tab(t) { $('#pick').classList.toggle('hide', t != 'pick'); $('#rev').classList.toggle('hide', t != 'rev'); $('#pickTools').classList.toggle('hide', t != 'pick'); $('#revTools').classList.toggle('hide', t != 'rev');
+  $('#tPick').classList.toggle('on', t == 'pick'); $('#tRev').classList.toggle('on', t == 'rev'); if (t == 'rev') loadRev(); }
+$('#tPick').onclick = () => tab('pick'); $('#tRev').onclick = () => tab('rev');
+
+async function loadPick(reset) {
+  if (reset) { offset = 0; $('#pg').innerHTML = ''; }
+  const d = await api(`source?offset=${offset}&limit=120&` + filt());
+  total = d.total; $('#shown').textContent = d.total + ' photos';
+  if ($('#year').options.length == 0) $('#year').innerHTML = '<option value="">All years</option>' + d.years.map(y => `<option>${y}</option>`).join('');
+  if (d.persons.length && $('#person').options.length == 0) { $('#person').innerHTML = '<option value="">Everyone</option>' + d.persons.map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${p.count})</option>`).join(''); $('#person').classList.remove('hide'); }
+  for (const it of d.items) {
+    const c = document.createElement('div'); c.className = 'card' + (sel.has(it.id) ? ' sel' : ''); c.dataset.id = it.id;
+    c.innerHTML = `<img loading="lazy" src="/thumb/${it.id}">${it.done ? '<span class="badge">done</span>' : !it.local ? '<span class="badge warn">iCloud</span>' : ''}<span class="tick">✓</span><div class="cap"><span>${esc(it.name)}</span><span>${it.date}</span></div>`;
+    c.onclick = () => { sel.has(it.id) ? sel.delete(it.id) : sel.add(it.id); c.classList.toggle('sel'); upd(); };
+    $('#pg').appendChild(c);
+  }
+  offset += d.items.length; $('#more').classList.toggle('hide', offset >= total); upd();
+}
+const filt = () => ['q', 'person', 'year', 'sort'].map(k => `${k}=${encodeURIComponent($('#' + k).value)}`).join('&') + ($('#fav').checked ? '&fav=1' : '');
+function hours(n) { const m = n * 2; return m < 90 ? `${m} min` : `${(m / 60).toFixed(m < 600 ? 1 : 0)} h`; }
+function upd() { $('#run').textContent = `Make stickers (${sel.size}${sel.size ? ', ≈' + hours(sel.size) : ''})`; $('#run').disabled = !sel.size || wasRunning; }
+$('#more').onclick = () => loadPick(false); $('#q').oninput = () => loadPick(true);
+['person', 'year', 'sort', 'fav'].forEach(k => $('#' + k).onchange = () => loadPick(true));
+$('#selAll').onclick = async () => {
+  const ids = await api('ids?' + filt());
+  if (ids.length > 50 && !confirm(`Select ${ids.length} photos? That is about ${hours(ids.length)} of processing.`)) return;
+  ids.forEach(i => sel.add(i)); document.querySelectorAll('#pg .card').forEach(c => c.classList.toggle('sel', sel.has(c.dataset.id))); upd(); };
+$('#selNone').onclick = () => { sel.clear(); document.querySelectorAll('#pg .card').forEach(c => c.classList.remove('sel')); upd(); };
+$('#run').onclick = async () => { if (sel.size > 50 && !confirm(`Process ${sel.size} photos? About ${hours(sel.size)}, one at a time.`)) return; const r = await api('run', {ids:[...sel]}); if (r.error) alert(r.error); else { sel.clear(); document.querySelectorAll('#pg .card').forEach(c => c.classList.remove('sel')); poll(); } upd(); };
+
+async function loadRev() {
+  const all = await api('outputs'), f = $('#filt').value, list = all.filter(o => f == 'all' || (f == 'keep') == o.keep);
+  $('#nRev').textContent = `(${all.length})`; $('#rempty').classList.toggle('hide', all.length > 0);
+  $('#rg').innerHTML = list.map(o => `<div class="card stk${o.keep ? ' kept' : ''}" data-n="${esc(o.name)}"><img loading="lazy" src="/sticker/${encodeURIComponent(o.name)}?t=${Date.now() % 1e7}">
+    <div class="cap"><span>${esc(o.stem)}</span><span>${o.style}</span></div>
+    <div class="acts"><button class="k">${o.keep ? '★ Kept' : 'Keep'}</button><button class="r" title="new random style and seed">Redo</button><button class="del">Delete</button></div></div>`).join('');
+  document.querySelectorAll('#rg .stk').forEach(c => {
+    const n = c.dataset.n, o = all.find(x => x.name == n);
+    c.querySelector('img').onclick = () => { $('#full img').src = '/sticker/' + encodeURIComponent(n); $('#full').style.display = 'flex'; };
+    c.querySelector('.k').onclick = async () => { await api('decide', {name:n, action:o.keep ? 'unkeep' : 'keep'}); loadRev(); };
+    c.querySelector('.del').onclick = async () => { await api('decide', {name:n, action:'delete'}); loadRev(); };
+    c.querySelector('.r').onclick = async () => { const r = await api('redo', {name:n}); if (r.error) alert(r.error); else poll(); };
+  });
+}
+$('#filt').onchange = loadRev; $('#full').onclick = () => $('#full').style.display = 'none';
+
+async function poll() {
+  const j = await api('job'); wasRunning = j.running; $('#job').style.display = (j.running || j.total) ? 'block' : 'none';
+  $('#jt').textContent = j.running ? `Working… ${j.done}/${j.total} stickers ready (about 2 min per photo; keep this tab open or close it, the job continues)` : j.total ? `Finished: ${j.done}/${j.total} stickers${j.code ? ' (errors, see log)' : ''}` : '';
+  $('#jb').style.width = j.total ? 100 * j.done / j.total + '%' : '0'; $('#jl').textContent = j.log.join('\n'); upd();
+  if (j.running) setTimeout(poll, 3000); else if (j.total && !$('#rev').classList.contains('hide')) loadRev();
+  if (!j.running && j.total) { loadPick(true); $('#nRev').textContent = ''; fetch('/api/outputs').then(r => r.json()).then(a => $('#nRev').textContent = `(${a.length})`); }
+}
+loadPick(true); poll(); fetch('/api/outputs').then(r => r.json()).then(a => $('#nRev').textContent = `(${a.length})`);
+</script></body></html>
